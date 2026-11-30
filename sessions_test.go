@@ -9,7 +9,6 @@ import (
 	"encoding/gob"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 )
 
@@ -40,10 +39,6 @@ func TestFlashes(t *testing.T) {
 
 	store := NewCookieStore([]byte("secret-key"))
 
-	if store.Options.SameSite != http.SameSiteNoneMode {
-		t.Fatalf("cookie store error: default same site is not set to None")
-	}
-
 	// Round 1 ----------------------------------------------------------------
 
 	req, _ = http.NewRequest("GET", "http://localhost:8080/", nil)
@@ -72,10 +67,6 @@ func TestFlashes(t *testing.T) {
 		t.Fatal("No cookies. Header:", hdr)
 	}
 
-	if !strings.Contains(cookies[0], "SameSite=None") || !strings.Contains(cookies[0], "Secure") {
-		t.Fatal("Set-Cookie does not contains SameSite=None with Secure, cookie string:", cookies[0])
-	}
-
 	if _, err = store.Get(req, "session:key"); err.Error() != "sessions: invalid character in cookie name: session:key" {
 		t.Fatalf("Expected error due to invalid cookie name")
 	}
@@ -84,6 +75,7 @@ func TestFlashes(t *testing.T) {
 
 	req, _ = http.NewRequest("GET", "http://localhost:8080/", nil)
 	req.Header.Add("Cookie", cookies[0])
+	rsp = NewRecorder()
 	// Get a session.
 	if session, err = store.Get(req, "session-key"); err != nil {
 		t.Fatalf("Error getting session: %v", err)
@@ -143,6 +135,7 @@ func TestFlashes(t *testing.T) {
 
 	req, _ = http.NewRequest("GET", "http://localhost:8080/", nil)
 	req.Header.Add("Cookie", cookies[0])
+	rsp = NewRecorder()
 	// Get a session.
 	if session, err = store.Get(req, "session-key"); err != nil {
 		t.Fatalf("Error getting session: %v", err)
@@ -186,6 +179,60 @@ func TestFlashes(t *testing.T) {
 	// Check if the previous inserted value has the same value.
 	if session.Values["test"] != "test-value" {
 		t.Fatalf("Session test value is changed in the request context!")
+	}
+}
+
+func TestUsesExactStore(t *testing.T) {
+	store := NewCookieStore([]byte("aaa0defe5d2839cbc46fc4f080cd7adc"))
+
+	req, err := http.NewRequest("GET", "http://www.example.com", nil)
+	if err != nil {
+		t.Fatal("failed to create request", err)
+	}
+
+	w := httptest.NewRecorder()
+	session := NewSession(store, "hello")
+	session.Values["data"] = "foo"
+	err = session.Save(req, w)
+	if err != nil {
+		t.Fatal("failed to save session", err)
+	}
+
+	session = NewSession(store, "hello")
+	session.Values["data"] = "bar"
+	session.Options.Domain = "www.example.com"
+	err = session.Save(req, w)
+	if err != nil {
+		t.Fatal("failed to save session", err)
+	}
+
+	req, err = http.NewRequest("GET", "http://www.example.com", nil)
+	if err != nil {
+		t.Fatal("failed to create request", err)
+	}
+
+	if len(w.Result().Cookies()) != 2 {
+		t.Fatalf("expected two cookies but got 0: %+v", w.Result().Header)
+	}
+
+	for _, cookie := range w.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+
+	for _, expected := range []string{
+		"bar",
+		// Doing it again returns the accurate cookie as well, even though we are using the cache now.
+		"foo",
+	} {
+		actual, err := store.GetExact(req, "hello", func(s *Session) bool {
+			return s.Values["data"] == expected
+		})
+		if err != nil {
+			t.Fatal("failed to get cookie request", err)
+		}
+		if actual.Values["data"] != expected {
+			t.Fatalf("expected session data to be '%s' but got %v", expected, actual.Values)
+		}
 	}
 }
 
